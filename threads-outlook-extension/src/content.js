@@ -22,6 +22,7 @@
 
   let settings = { ...DEFAULT_SETTINGS };
   let ui = null;
+  let floatingToggleBtn = null;
   let observer = null;
   let titleObserver = null;
   let scrapeTimer = null;
@@ -198,7 +199,41 @@
     clearTimeout(scrapeTimer);
   }
 
+  function mountFloatingToggle() {
+    const label = isGmail() ? '切換 Gmail 偽裝' : '切換 Outlook 偽裝';
+    if (floatingToggleBtn && document.contains(floatingToggleBtn)) {
+      floatingToggleBtn.textContent = label;
+      return;
+    }
+    const host = document.body || document.documentElement;
+    if (!host) return;
+    const existing = document.getElementById('to-floating-toggle');
+    if (existing) existing.remove();
+
+    const btn = document.createElement('button');
+    btn.id = 'to-floating-toggle';
+    btn.type = 'button';
+    btn.title = '一鍵切換回偽裝模式 (Alt+Shift+O)';
+    btn.textContent = label;
+    btn.addEventListener('click', () => {
+      saveSettings({ enabled: true });
+      applySettings({ enabled: true });
+    });
+    host.appendChild(btn);
+    floatingToggleBtn = btn;
+  }
+
+  function unmountFloatingToggle() {
+    if (floatingToggleBtn) {
+      floatingToggleBtn.remove();
+      floatingToggleBtn = null;
+    }
+    const stray = document.getElementById('to-floating-toggle');
+    if (stray) stray.remove();
+  }
+
   function activate() {
+    unmountFloatingToggle();
     document.documentElement.classList.add('to-outlook-active');
     document.documentElement.classList.remove('to-outlook-boot');
     applyThemeClass(true);
@@ -223,6 +258,7 @@
       ui.unmount();
     }
     applyTabDisguise(false);
+    mountFloatingToggle();
   }
 
   function applySettings(nextPartial) {
@@ -240,11 +276,16 @@
       }
     } else if (prevEnabled || document.documentElement.classList.contains('to-outlook-active')) {
       deactivate();
+    } else {
+      mountFloatingToggle();
     }
   }
 
-  // Track SPA URL changes on Threads
+  // Track SPA URL changes on Threads & keep floating toggle mounted when disabled
   setInterval(() => {
+    if (!settings.enabled && (!floatingToggleBtn || !document.contains(floatingToggleBtn))) {
+      mountFloatingToggle();
+    }
     if (location.href !== lastUrl) {
       lastUrl = location.href;
       if (settings.enabled) {
@@ -312,6 +353,7 @@
       activate();
     } else {
       document.documentElement.classList.remove('to-outlook-boot', 'to-theme-gmail');
+      mountFloatingToggle();
     }
   }
 

@@ -285,8 +285,10 @@
             </div>
           </div>
           <div class="to-menubar-right">
+            <button class="to-mode-switch-btn to-ol-only" data-action="toggle-original-mode" title="一鍵切換回原版 Threads (Alt+Shift+O)">原版 Threads</button>
             <span class="to-subtle-status to-ol-only" id="to-status-badge">已連線</span>
             <div class="to-gm-topicons to-gm-only">
+              <button class="to-gm-mode-btn" data-action="toggle-original-mode" title="一鍵切換回原版 Threads (Alt+Shift+O)">原版</button>
               <button class="to-gm-iconbtn" data-action="menu-help" title="支援">${GM.help}</button>
               <button class="to-gm-iconbtn" data-action="menu-view" data-has-dropdown="1" title="設定">${GM.gear}</button>
               <button class="to-gm-iconbtn" data-action="boss-toggle" title="詢問 Gemini (Esc)">${GM.sparkle}</button>
@@ -636,9 +638,15 @@
         if (!oldList?.length || !newList?.length) return newList;
         const byKey = new Map(oldList.map((v) => [v.videoKey, v]));
         return newList.map((v) => {
-          if (v.poster) return v;
           const old = byKey.get(v.videoKey);
-          return old?.poster ? { ...v, poster: old.poster } : v;
+          if (!old) return v;
+          const nextPoster = v.poster || old.poster || '';
+          const nextSrc = v.src || (!old.isLiveStream ? old.src : '') || '';
+          const nextIsLive = !nextSrc;
+          if (nextPoster === v.poster && nextSrc === v.src && nextIsLive === v.isLiveStream) {
+            return v;
+          }
+          return { ...v, poster: nextPoster, src: nextSrc, isLiveStream: nextIsLive };
         });
       };
       const videos = mergeVideos(prev.videos, next.videos);
@@ -926,15 +934,104 @@
       this.renderRibbon();
       this.renderMailList();
       this.renderReadingPane();
+      if (!this.settings.blurMedia || this.revealedMediaIds.has(postId)) {
+        this.prefetchPostVideos(postId);
+      }
     }
 
     toggleRevealMedia(postId) {
+      let revealed = false;
       if (this.revealedMediaIds.has(postId)) {
         this.revealedMediaIds.delete(postId);
       } else {
         this.revealedMediaIds.add(postId);
+        revealed = true;
       }
       this.renderReadingPane();
+      if (revealed) {
+        this.prefetchPostVideos(postId);
+      }
+    }
+
+    findVideoEntryByKey(videoKey) {
+      const scanPost = (p) => {
+        if (!p) return null;
+        for (const v of p.videos || []) {
+          if (v.videoKey === videoKey) return v;
+        }
+        if (p.quotedPost) {
+          for (const v of p.quotedPost.videos || []) {
+            if (v.videoKey === videoKey) return v;
+          }
+        }
+        return null;
+      };
+      for (const p of this.feedPosts.values()) {
+        const hit = scanPost(p);
+        if (hit) return hit;
+      }
+      for (const list of this.repliesByPostId.values()) {
+        for (const r of list || []) {
+          const hit = scanPost(r);
+          if (hit) return hit;
+        }
+      }
+      return null;
+    }
+
+    upgradeLiveVideoToNative(containerEl, directUrl, autoPlay = false) {
+      if (!containerEl || !directUrl || !document.contains(containerEl)) return false;
+      const existingMirror = containerEl.querySelector('.to-live-video-el');
+      const poster = existingMirror?.getAttribute('poster') || containerEl.dataset.poster || '';
+
+      containerEl.classList.remove('to-live-video', 'is-loading');
+      containerEl.innerHTML = '';
+
+      const videoEl = document.createElement('video');
+      videoEl.src = directUrl;
+      if (poster) videoEl.poster = poster;
+      videoEl.controls = true;
+      videoEl.muted = true;
+      videoEl.playsInline = true;
+      videoEl.preload = autoPlay ? 'auto' : 'metadata';
+      if (autoPlay) videoEl.autoplay = true;
+      containerEl.appendChild(videoEl);
+
+      if (autoPlay) {
+        videoEl.play().catch(() => {});
+      }
+      return true;
+    }
+
+    async prefetchPostVideos(postId) {
+      if (!window.TO_PARSER?.resolveVideoUrl) return;
+      const targets = [];
+      const collect = (p) => {
+        if (!p) return;
+        for (const v of p.videos || []) {
+          if (v.isLiveStream && v.postId && v.postUrl) targets.push(v);
+        }
+        if (p.quotedPost) {
+          for (const v of p.quotedPost.videos || []) {
+            if (v.isLiveStream && v.postId && v.postUrl) targets.push(v);
+          }
+        }
+      };
+      collect(this.feedPosts.get(postId));
+      for (const r of this.repliesByPostId.get(postId) || []) {
+        collect(r);
+      }
+      for (const v of targets) {
+        const directUrl = await window.TO_PARSER.resolveVideoUrl(v.postId, v.postUrl, v.videoIdx || 0);
+        if (!directUrl) continue;
+        v.src = directUrl;
+        v.isLiveStream = false;
+        if (this.activeLiveVideo?.videoKey === v.videoKey) continue;
+        const wrap = this.root?.querySelector(`.to-live-video[data-video-key="${CSS.escape(v.videoKey)}"]`);
+        if (wrap && !wrap.classList.contains('blurred')) {
+          this.upgradeLiveVideoToNative(wrap, directUrl, false);
+        }
+      }
     }
 
     stepLightbox(delta) {
@@ -1215,6 +1312,9 @@
           this.renderReadingPane();
           break;
         }
+        case 'toggle-original-mode':
+          window.TO_CONTENT?.setEnabled(false);
+          break;
         case 'toggle-reveal-media':
           this.toggleRevealMedia(el.dataset.postId);
           break;
@@ -2260,12 +2360,20 @@
           `;
         }
         const vKey = escapeHtml(v.videoKey || '');
+        const vPostId = escapeHtml(v.postId || post.id || '');
+        const vPostUrl = escapeHtml(v.postUrl || post.url || '');
+        const vIdx = Number.isFinite(v.videoIdx) ? v.videoIdx : idx;
         return `
           <div class="to-media-item to-live-video ${blurClass}"
                data-video-key="${vKey}"
+               data-video-post-id="${vPostId}"
+               data-video-post-url="${vPostUrl}"
+               data-video-idx="${vIdx}"
+               ${v.poster ? `data-poster="${escapeHtml(v.poster)}"` : ''}
                ${!isRevealed ? `data-action="toggle-reveal-media" data-post-id="${escapeHtml(revealId)}"` : ''}>
             <video class="to-live-video-el" autoplay muted playsinline ${v.poster ? `poster="${escapeHtml(v.poster)}"` : ''} ${isRevealed ? `data-action="live-video-toggle" data-video-key="${vKey}"` : ''}></video>
             ${isRevealed ? `
+              <div class="to-live-loading-badge">載入影片中…</div>
               <div class="to-live-controls">
                 <button class="to-live-ctrl-btn" data-action="live-video-toggle" data-video-key="${vKey}" data-role="play-btn" title="播放 / 暫停">${ICONS.play}</button>
                 <input class="to-live-seek" type="range" min="0" max="1000" value="0" step="1" data-role="seek" aria-label="播放進度" disabled />
@@ -2281,7 +2389,9 @@
       return `<div class="to-media-grid">${imgHtml}${vidHtml}</div>`;
     }
 
-    startOrToggleLiveVideo(videoKey, containerEl) {
+    async startOrToggleLiveVideo(videoKey, containerEl) {
+      if (!containerEl || containerEl.dataset.resolvingVideo === '1') return;
+
       const cur = this.activeLiveVideo;
       if (cur && cur.videoKey === videoKey && cur.containerEl === containerEl) {
         if (!cur.origVideo || !document.contains(cur.origVideo)) {
@@ -2307,9 +2417,40 @@
 
       this.stopActiveLiveVideo();
 
+      // 1. Prefer direct MP4 URL (resolved from page JSON or same-origin post HTML).
+      // This avoids MSE blob: / DOM virtualization / captureStream() failures.
+      const vPostId = containerEl.dataset.videoPostId || '';
+      const vPostUrl = containerEl.dataset.videoPostUrl || '';
+      const vIdx = Number(containerEl.dataset.videoIdx || 0);
+
+      let directUrl = window.TO_PARSER?.getCachedVideoUrl?.(vPostId, vIdx) || '';
+      if (!directUrl && vPostId && vPostUrl && window.TO_PARSER?.resolveVideoUrl) {
+        containerEl.dataset.resolvingVideo = '1';
+        containerEl.classList.add('is-loading');
+        try {
+          directUrl = await window.TO_PARSER.resolveVideoUrl(vPostId, vPostUrl, vIdx);
+        } finally {
+          delete containerEl.dataset.resolvingVideo;
+          containerEl.classList.remove('is-loading');
+        }
+      }
+
+      if (directUrl) {
+        const entry = this.findVideoEntryByKey(videoKey);
+        if (entry) {
+          entry.src = directUrl;
+          entry.isLiveStream = false;
+        }
+        if (document.contains(containerEl)) {
+          this.upgradeLiveVideoToNative(containerEl, directUrl, true);
+        }
+        return;
+      }
+
+      // 2. Fallback to live DOM <video> + captureStream() mirroring.
       const origVideo = window.TO_PARSER?.getLiveVideo(videoKey);
       if (!origVideo) {
-        this.showToast('原始影片已不在目前頁面，請點擊「開啟原文」觀看');
+        this.showToast('無法取得影片來源，請重新整理或點擊「開啟原文」觀看');
         return;
       }
 
@@ -2343,14 +2484,14 @@
         cleanup: null
       };
 
+      origVideo.play().catch(() => {});
       const ok = this.bindLiveVideoSession(session, containerEl);
       if (!ok) {
         this.stopActiveLiveVideo();
-        this.showToast('此影片無法直接鏡像播放，請點擊「開啟原文」觀看');
+        this.showToast('此影片無法直接播放，請點擊「開啟原文」觀看');
         return;
       }
 
-      origVideo.play().catch(() => {});
       session.syncUI?.();
     }
 

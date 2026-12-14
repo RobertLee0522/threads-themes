@@ -97,6 +97,26 @@ html.to-theme-gmail .to-gm-iconbtn.active {
   color: #0b57d0;
 }
 
+html.to-theme-gmail .to-gm-mode-btn {
+  height: 30px;
+  padding: 0 11px;
+  border-radius: 15px;
+  border: 1px solid #dadce0;
+  background: #ffffff;
+  color: #444746;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  margin-right: 4px;
+  transition: background 0.15s, border-color 0.15s, color 0.15s;
+}
+
+html.to-theme-gmail .to-gm-mode-btn:hover {
+  background: #e8f0fe;
+  border-color: #0b57d0;
+  color: #0b57d0;
+}
+
 /* ---------- top bar ---------- */
 html.to-theme-gmail .to-menubar {
   height: 64px;

@@ -10,6 +10,175 @@
   const liveNodeMap = new Map();
   const expandRepliesBtnMap = new Map();
   const videoNodeMap = new Map();
+  const resolvedVideoUrlsCache = new Map(); // postId -> string[]
+  const pendingVideoFetchMap = new Map(); // postId -> Promise<string[]>
+  const scannedJsonScripts = new WeakSet();
+
+  function pickVideoUrlFromVersions(versions) {
+    if (!Array.isArray(versions)) return '';
+    for (const item of versions) {
+      if (item && typeof item.url === 'string' && /^https?:\/\//i.test(item.url)) {
+        return item.url;
+      }
+    }
+    return '';
+  }
+
+  function extractMediaUrlsFromPostNode(node) {
+    const urls = [];
+    const pushUnique = (u) => {
+      if (u && !urls.includes(u)) urls.push(u);
+    };
+    const direct = pickVideoUrlFromVersions(node.video_versions);
+    if (direct) pushUnique(direct);
+    if (Array.isArray(node.carousel_media)) {
+      for (const item of node.carousel_media) {
+        if (!item || typeof item !== 'object') continue;
+        const cu = pickVideoUrlFromVersions(item.video_versions);
+        if (cu) pushUnique(cu);
+      }
+    }
+    return urls;
+  }
+
+  function collectVideoUrlsFromJson(root) {
+    if (!root || typeof root !== 'object') return;
+    const stack = [root];
+    const visited = new Set();
+    while (stack.length > 0) {
+      const cur = stack.pop();
+      if (!cur || typeof cur !== 'object' || visited.has(cur)) continue;
+      visited.add(cur);
+
+      if (Array.isArray(cur)) {
+        for (let i = cur.length - 1; i >= 0; i--) {
+          if (cur[i] && typeof cur[i] === 'object') stack.push(cur[i]);
+        }
+        continue;
+      }
+
+      if (typeof cur.code === 'string' && cur.code.length >= 4 && cur.code.length <= 64) {
+        const urls = extractMediaUrlsFromPostNode(cur);
+        if (urls.length > 0) {
+          const prev = resolvedVideoUrlsCache.get(cur.code);
+          if (!prev || urls.length > prev.length) {
+            resolvedVideoUrlsCache.set(cur.code, urls);
+          }
+        }
+      }
+
+      for (const key of Object.keys(cur)) {
+        const val = cur[key];
+        if (val && typeof val === 'object') stack.push(val);
+      }
+    }
+  }
+
+  function scanPageEmbeddedVideos() {
+    const scripts = document.querySelectorAll('script[type="application/json"]');
+    for (const s of scripts) {
+      if (scannedJsonScripts.has(s)) continue;
+      scannedJsonScripts.add(s);
+      const raw = s.textContent;
+      if (!raw || !raw.includes('video_versions')) continue;
+      try {
+        collectVideoUrlsFromJson(JSON.parse(raw));
+      } catch (_) {}
+    }
+  }
+
+  function extractVideoUrlsFromHtml(html, targetPostId) {
+    if (!html) return [];
+    const scriptRe = /<script[^>]*type=["']application\/json["'][^>]*>([\s\S]*?)<\/script>/gi;
+    let m;
+    while ((m = scriptRe.exec(html)) !== null) {
+      const body = m[1];
+      if (!body || !body.includes('video_versions')) continue;
+      try {
+        collectVideoUrlsFromJson(JSON.parse(body));
+      } catch (_) {}
+    }
+
+    const fromCache = targetPostId ? resolvedVideoUrlsCache.get(targetPostId) : null;
+    if (fromCache && fromCache.length > 0) return fromCache;
+
+    // Fallback: locate video_versions near the target post code in raw HTML
+    if (targetPostId) {
+      const codeToken = `"code":"${targetPostId}"`;
+      const idx = html.indexOf(codeToken);
+      if (idx !== -1) {
+        const windowSlice = html.slice(Math.max(0, idx - 2000), Math.min(html.length, idx + 12000));
+        const urlRe = /"video_versions"\s*:\s*\[\s*\{[^}]*"url"\s*:\s*"(https?:[^"]+)"/g;
+        const found = [];
+        let um;
+        while ((um = urlRe.exec(windowSlice)) !== null) {
+          const unescaped = um[1].replace(/\\\//g, '/').replace(/\\u0026/g, '&');
+          if (/^https?:\/\//i.test(unescaped) && !found.includes(unescaped)) {
+            found.push(unescaped);
+          }
+        }
+        if (found.length > 0) {
+          resolvedVideoUrlsCache.set(targetPostId, found);
+          return found;
+        }
+      }
+    }
+    return [];
+  }
+
+  function getCachedVideoUrl(postId, idx = 0) {
+    if (!postId) return '';
+    scanPageEmbeddedVideos();
+    const list = resolvedVideoUrlsCache.get(postId);
+    if (!list || !list.length) return '';
+    return list[idx] || list[0] || '';
+  }
+
+  function isSameOriginThreadsUrl(urlStr) {
+    if (!urlStr) return false;
+    try {
+      const u = new URL(urlStr, location.origin);
+      return /^https?:$/i.test(u.protocol) && /(^|\.)threads\.(com|net)$/i.test(u.hostname);
+    } catch (_) {
+      return false;
+    }
+  }
+
+  async function resolveVideoUrl(postId, postUrl, idx = 0) {
+    const cached = getCachedVideoUrl(postId, idx);
+    if (cached) return cached;
+    if (!postId || !isSameOriginThreadsUrl(postUrl)) return '';
+
+    let pending = pendingVideoFetchMap.get(postId);
+    if (!pending) {
+      pending = (async () => {
+        try {
+          const fetchUrl = new URL(postUrl, location.origin);
+          // Ensure same-origin request if user is on threads.com vs threads.net
+          if (fetchUrl.origin !== location.origin && /(^|\.)threads\.(com|net)$/i.test(location.hostname)) {
+            fetchUrl.protocol = location.protocol;
+            fetchUrl.host = location.host;
+          }
+          const res = await fetch(fetchUrl.href, {
+            credentials: 'include',
+            headers: { Accept: 'text/html,application/xhtml+xml' }
+          });
+          if (!res.ok) return [];
+          const html = await res.text();
+          return extractVideoUrlsFromHtml(html, postId);
+        } catch (_) {
+          return [];
+        } finally {
+          pendingVideoFetchMap.delete(postId);
+        }
+      })();
+      pendingVideoFetchMap.set(postId, pending);
+    }
+
+    const list = await pending;
+    if (!list || !list.length) return '';
+    return list[idx] || list[0] || '';
+  }
 
   function hashColor(str) {
     let h = 0;
@@ -174,7 +343,7 @@
     return texts;
   }
 
-  function extractMedia(container, authorAvatarSrc, postId, isNested) {
+  function extractMedia(container, authorAvatarSrc, postId, isNested, postUrl = '') {
     const videos = [];
     const images = [];
     const seenSrc = new Set();
@@ -204,12 +373,12 @@
       }
 
       // Threads streams videos via MSE (MediaSource) behind blob: URLs.
-      // Copying a blob: URL onto a new <video> element always fails (revoked or
-      // already attached to Threads' own <video>), producing failed blob: requests
-      // with "Provisional headers are shown". Keep a reference to the live <video>
-      // and mirror its frames via captureStream() instead.
-      const playableSrc = isBlob ? '' : rawSrc;
-      const isLiveStream = isBlob || !playableSrc;
+      // Check if we already have the direct MP4 URL from embedded page JSON;
+      // otherwise keep live node + post metadata so clicking Play can resolve
+      // the direct MP4 URL on-demand without forcing "Open original post".
+      const cachedDirect = getCachedVideoUrl(postId, idx);
+      const playableSrc = cachedDirect || (isBlob ? '' : rawSrc);
+      const isLiveStream = !playableSrc;
       const videoKey = `${isNested ? 'q:' : ''}${postId}:v:${idx}`;
 
       if (playableSrc || isBlob || poster || hasBox) {
@@ -217,13 +386,17 @@
           video: v,
           container,
           idx,
-          postId: isNested ? '' : postId
+          postId,
+          postUrl
         });
         videos.push({
           src: playableSrc,
           poster,
           videoKey,
-          isLiveStream
+          isLiveStream,
+          postId,
+          postUrl,
+          videoIdx: idx
         });
       }
     }
@@ -558,7 +731,7 @@
     const isAuthorBadge = rawTextHead.some((line) => /^(Author|作者)$/i.test(line));
 
     const actions = extractActions(container);
-    const media = extractMedia(container, authorAvatarSrc, postId, isNested);
+    const media = extractMedia(container, authorAvatarSrc, postId, isNested, fullUrl);
     const linkCards = extractLinkCards(container);
     const bodyText = extractBodyText(container, author, topicTag, actions);
 
@@ -1203,6 +1376,8 @@
     getPostDetailIdFromUrl,
     openSidebarItem,
     followSidebarSuggestion,
-    getLiveVideo
+    getLiveVideo,
+    getCachedVideoUrl,
+    resolveVideoUrl
   };
 })();

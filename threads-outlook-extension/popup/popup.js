@@ -81,6 +81,33 @@ async function initPopup() {
 
   const statusEl = document.getElementById('status-text');
   const bossBtn = document.getElementById('btn-boss');
+  const modeBtn = document.getElementById('btn-toggle-mode');
+  const enabledEl = document.getElementById('opt-enabled');
+
+  function syncModeButton(isEnabled) {
+    if (!modeBtn) return;
+    modeBtn.textContent = isEnabled ? '🔄 切換原版 Threads' : '✨ 切換偽裝模式';
+  }
+  syncModeButton(Boolean(settings.enabled));
+
+  if (enabledEl) {
+    enabledEl.addEventListener('change', () => {
+      syncModeButton(enabledEl.checked);
+    });
+  }
+
+  if (modeBtn) {
+    modeBtn.addEventListener('click', async () => {
+      const nextEnabled = !(enabledEl ? enabledEl.checked : settings.enabled);
+      settings.enabled = nextEnabled;
+      if (enabledEl) enabledEl.checked = nextEnabled;
+      syncModeButton(nextEnabled);
+      await chrome.storage.sync.set({ enabled: nextEnabled });
+      await notifyThreadsTabs({ enabled: nextEnabled });
+      statusEl.textContent = nextEnabled ? '✨ 已切換為偽裝模式' : '目前為原版 Threads 介面';
+    });
+  }
+
   const activeTab = await getActiveThreadsTab();
 
   if (activeTab?.id) {
@@ -105,7 +132,8 @@ async function initPopup() {
     try {
       const res = await chrome.tabs.sendMessage(tab.id, { type: 'TOGGLE_BOSS_MODE' });
       statusEl.textContent = res?.bossMode ? '🛡️ 老闆鍵已啟用' : '已返回郵件同步檢視';
-      document.getElementById('opt-enabled').checked = true;
+      if (enabledEl) enabledEl.checked = true;
+      syncModeButton(true);
     } catch (_) {
       statusEl.textContent = '請重新整理 Threads 分頁';
     }
