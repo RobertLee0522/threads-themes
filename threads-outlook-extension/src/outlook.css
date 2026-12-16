@@ -1330,6 +1330,333 @@ html.to-outlook-active::before {
 }
 
 /* Quoted post styled as Outlook forwarded message block */
+.to-dm-reading-card {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
+
+.to-dm-contact-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 16px;
+  background: var(--to-bg-pane-alt);
+  border-bottom: 1px solid var(--to-border);
+  flex-shrink: 0;
+}
+
+.to-dm-contact-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.to-dm-contact-avatar {
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  background: #9c6525;
+  color: #ffffff;
+  font-size: 13px;
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.to-dm-contact-info {
+  min-width: 0;
+}
+
+.to-dm-contact-name {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--to-text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.to-dm-contact-sub {
+  font-size: 11.5px;
+  color: var(--to-text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.to-dm-contact-pill {
+  font-size: 11px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: rgba(240, 184, 110, 0.14);
+  color: #f0b86e;
+  border: 1px solid rgba(240, 184, 110, 0.32);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.to-dm-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 14px 18px;
+}
+
+.to-dm-thread {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.to-dm-date-sep {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin: 4px 0;
+}
+
+.to-dm-date-sep span {
+  font-size: 11px;
+  color: var(--to-text-muted);
+  background: rgba(255, 255, 255, 0.06);
+  padding: 2px 10px;
+  border-radius: 999px;
+}
+
+.to-dm-msg-card {
+  width: fit-content;
+  min-width: min(210px, 85%);
+  max-width: 78%;
+  background: var(--to-bg-card);
+  border: 1px solid var(--to-border);
+  border-radius: 6px;
+  padding: 10px 14px;
+}
+
+.to-dm-msg-card.is-other {
+  align-self: flex-start;
+  border-left: 3px solid #e0a458;
+}
+
+.to-dm-msg-card.is-self {
+  align-self: flex-end;
+  background: #1b2c40;
+  border-color: #2b4a6e;
+  border-right: 3px solid var(--to-accent);
+}
+
+.to-dm-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 5px;
+  font-size: 11.5px;
+}
+
+.to-dm-msg-card.is-other .to-dm-card-sender {
+  font-weight: 600;
+  color: #f0b86e;
+}
+
+.to-dm-msg-card.is-self .to-dm-card-sender {
+  font-weight: 600;
+  color: #7cc4fa;
+}
+
+.to-dm-card-tag {
+  font-size: 11px;
+  color: var(--to-text-muted);
+  flex-shrink: 0;
+}
+
+.to-dm-card-body {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.to-dm-msg-line .to-email-text {
+  margin: 0;
+  word-break: break-word;
+}
+
+.to-dm-shared-card {
+  margin-top: 6px;
+  padding: 10px 12px;
+  border-radius: 6px;
+  border: 1px solid var(--to-border-light);
+  border-left: 3px solid var(--to-accent);
+  background: rgba(0, 0, 0, 0.22);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.to-dm-shared-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.to-dm-shared-author {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--to-text-primary);
+}
+
+.to-dm-shared-badge {
+  font-size: 10.5px;
+  padding: 1px 6px;
+  border-radius: 3px;
+  background: rgba(71, 158, 245, 0.18);
+  color: #7cc4fa;
+}
+
+.to-dm-shared-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.to-dm-shared-btn {
+  height: 24px !important;
+  padding: 0 8px !important;
+  font-size: 11.5px !important;
+}
+
+.to-dm-shared-ext {
+  font-size: 11.5px;
+  color: var(--to-text-muted);
+  text-decoration: none;
+}
+
+.to-dm-shared-ext:hover {
+  color: var(--to-accent);
+  text-decoration: underline;
+}
+
+.to-dm-shared-text {
+  font-size: 12.5px;
+  color: var(--to-text-secondary);
+  white-space: pre-line;
+  word-break: break-word;
+}
+
+.to-dm-shared-text.muted {
+  color: var(--to-text-muted);
+  font-style: italic;
+}
+
+.to-dm-shared-thumb {
+  position: relative;
+  border-radius: 5px;
+  overflow: hidden;
+  max-width: 280px;
+  border: 1px solid var(--to-border);
+  cursor: pointer;
+}
+
+.to-dm-shared-thumb img {
+  display: block;
+  width: 100%;
+  max-height: 200px;
+  object-fit: cover;
+  transition: filter 0.18s;
+}
+
+.to-dm-shared-thumb.blurred img {
+  filter: blur(16px);
+  transform: scale(1.06);
+}
+
+.to-dm-shared-thumb.blurred.hover-peek:hover img {
+  filter: blur(4px);
+}
+
+.to-dm-shared-vid-tag {
+  position: absolute;
+  right: 8px;
+  bottom: 8px;
+  padding: 2px 7px;
+  border-radius: 4px;
+  background: rgba(0, 0, 0, 0.72);
+  color: #fff;
+  font-size: 11px;
+}
+
+.to-dm-reply-box {
+  flex-shrink: 0;
+  padding: 10px 16px 12px;
+  background: var(--to-bg-pane);
+  border-top: 1px solid var(--to-border);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.to-dm-reply-meta {
+  font-size: 11.5px;
+  color: var(--to-text-muted);
+}
+
+.to-dm-reply-row {
+  display: flex;
+  align-items: flex-end;
+  gap: 10px;
+}
+
+.to-dm-reply-textarea {
+  flex: 1;
+  min-height: 44px;
+  max-height: 120px;
+  resize: vertical;
+  padding: 8px 10px;
+  border-radius: 4px;
+  border: 1px solid var(--to-border-light);
+  background: var(--to-bg-card);
+  color: var(--to-text-primary);
+  font-family: inherit;
+  font-size: 13px;
+  line-height: 1.45;
+  outline: none;
+}
+
+.to-dm-reply-textarea:focus {
+  border-color: var(--to-accent);
+}
+
+.to-primary-btn {
+  padding: 8px 16px;
+  height: 36px;
+  border-radius: 4px;
+  background: var(--to-accent-btn) !important;
+  color: #ffffff !important;
+  font-size: 12.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.to-primary-btn:hover:not(:disabled) {
+  background: var(--to-accent-btn-hover) !important;
+}
+
+.to-primary-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
 .to-quoted-card {
   margin-top: 16px;
   padding: 12px 14px;

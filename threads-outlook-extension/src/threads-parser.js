@@ -10,6 +10,8 @@
   const liveNodeMap = new Map();
   const expandRepliesBtnMap = new Map();
   const videoNodeMap = new Map();
+  const dmConvNodeMap = new Map();
+  const dmSharedPostNodeMap = new Map();
   const resolvedVideoUrlsCache = new Map(); // postId -> string[]
   const pendingVideoFetchMap = new Map(); // postId -> Promise<string[]>
   const scannedJsonScripts = new WeakSet();
@@ -1089,6 +1091,15 @@
   }
 
   function scrapePage() {
+    if (isOnDmPage()) {
+      return {
+        mode: 'dm',
+        sidebar: { trending: [], suggested: [] },
+        detailId: null,
+        dm: scrapeDmPage()
+      };
+    }
+
     const sidebar = scrapeSidebar();
     const containers = getTopLevelContainers().filter(
       (c) => !sidebar.roots.some((r) => r.contains(c))
@@ -1226,6 +1237,428 @@
       return true;
     }
     return false;
+  }
+
+  const DM_PATH_RE = /^\/(messages|messaging|direct|inbox|chat)(\/|$)/i;
+  const DM_LABEL_RE = /^(Messages?|Messaging|Direct|Chat|訊息|私訊|聊天|聊天室|傳送訊息)$/i;
+  const DM_LABEL_LOOSE_RE = /(Messages?|Messaging|Direct|訊息|私訊|聊天)/i;
+
+  function isOnDmPage() {
+    if (!/^https?:$/i.test(location.protocol)) return false;
+    return DM_PATH_RE.test(location.pathname);
+  }
+
+  function findDmNavElement() {
+    const all = Array.from(document.querySelectorAll('a[href], [role="link"], [role="button"], button'))
+      .filter((el) => !el.closest('#to-outlook-root') && !el.closest('[hidden]'));
+
+    // 1. Exact href match anywhere on page
+    const byHref = all.find((el) => DM_PATH_RE.test(el.getAttribute?.('href') || ''));
+    if (byHref) return byHref;
+
+    // 2. Exact label / SVG title match
+    const byExactLabel = all.find((el) => {
+      const txt = (el.innerText || el.textContent || '').trim();
+      const lbl = getSvgActionLabel(el);
+      return DM_LABEL_RE.test(txt) || DM_LABEL_RE.test(lbl);
+    });
+    if (byExactLabel) return byExactLabel;
+
+    // 3. Loose label match restricted to left navigation rail or top/bottom bar
+    return all.find((el) => {
+      const r = el.getBoundingClientRect();
+      if (r.width === 0 || r.height === 0) return false;
+      const inNavArea = r.left < 120 || r.top < 80 || r.bottom > window.innerHeight - 80;
+      if (!inNavArea) return false;
+      const lbl = getSvgActionLabel(el);
+      const txt = (el.innerText || el.textContent || '').trim();
+      return DM_LABEL_LOOSE_RE.test(lbl) || (txt.length <= 12 && DM_LABEL_LOOSE_RE.test(txt));
+    }) || null;
+  }
+
+  function navigateToDMs() {
+    const navEl = findDmNavElement();
+    if (navEl) {
+      navEl.click();
+      return { ok: true, via: 'nav-click', href: navEl.getAttribute?.('href') || '' };
+    }
+    return { ok: false, via: 'not-found' };
+  }
+
+  function getDmDiagnostics() {
+    const navItems = Array.from(document.querySelectorAll('a[href], [role="link"], [role="button"], button'))
+      .filter((el) => {
+        if (el.closest('#to-outlook-root') || el.closest('[hidden]')) return false;
+        const r = el.getBoundingClientRect();
+        return r.width > 0 && r.height > 0 && (r.left < 120 || r.top < 80);
+      })
+      .slice(0, 20)
+      .map((el) => ({
+        tag: el.tagName,
+        href: el.getAttribute('href') || '',
+        aria: getSvgActionLabel(el),
+        text: (el.innerText || '').trim().slice(0, 20)
+      }));
+    const links = Array.from(document.querySelectorAll('a[href]'))
+      .filter((a) => !a.closest('#to-outlook-root'))
+      .map((a) => a.getAttribute('href') || '')
+      .filter((h) => /message|direct|inbox|chat/i.test(h))
+      .slice(0, 10);
+    return {
+      pathname: location.pathname,
+      isOnDmPage: isOnDmPage(),
+      navItems,
+      dmLinks: links,
+      roles: {
+        grid: document.querySelectorAll('[role="grid"]').length,
+        list: document.querySelectorAll('[role="list"], [role="listbox"]').length,
+        listitem: document.querySelectorAll('[role="listitem"], [role="option"]').length,
+        textbox: document.querySelectorAll('[contenteditable="true"], textarea').length
+      }
+    };
+  }
+
+  const DM_TIME_RE = /^(\d+\s*(秒|分鐘|小時|天|週|個月|年|[smhdwy])|剛剛|昨天|上午|下午|\d{1,2}:\d{2})$/i;
+  const DM_NOISE_RE = /^(訊息|私訊|Messages|Direct|搜尋|Search|陌生訊息|Message requests|主要|Primary|一般|General|傳送|Send|讚|Like|輸入訊息.*|Message\.\.\.|Write a message.*)$/i;
+
+  function scrapeDmPage() {
+    dmConvNodeMap.clear();
+    const conversations = [];
+    const seenConvIds = new Set();
+
+    // 1. Find conversation rows in the left column
+    let rowEls = Array.from(document.querySelectorAll(
+      'a[href*="/messages/"], a[href*="/messaging/"], a[href*="/direct/t/"], a[href*="/inbox/"], a[href*="/chat/"]'
+    )).filter((el) => !el.closest('#to-outlook-root') && isVisibleInActiveScreen(el));
+
+    if (!rowEls.length) {
+      const maxLeft = Math.max(520, window.innerWidth * 0.5);
+      rowEls = Array.from(document.querySelectorAll('[role="listitem"], [role="option"], [role="row"], [role="button"], [role="link"]'))
+        .filter((el) => {
+          if (el.closest('#to-outlook-root') || el.closest('nav, header')) return false;
+          if (el.closest('[data-pressable-container="true"]')) return false;
+          if (!isVisibleInActiveScreen(el)) return false;
+          const r = el.getBoundingClientRect();
+          if (r.left < 40 || r.left > maxLeft || r.width < 140 || r.width > 580 || r.height < 38 || r.height > 150) return false;
+          const lines = textLinesOf(el).filter((l) => !DM_NOISE_RE.test(l));
+          if (!lines.length) return false;
+          return Boolean(el.querySelector('img')) || lines.length >= 2;
+        });
+      // Drop ancestors that wrap another candidate row
+      rowEls = rowEls.filter((el) => !rowEls.some((other) => other !== el && el.contains(other)));
+    }
+
+    let convListRight = 0;
+    rowEls.forEach((el, idx) => {
+      const r = el.getBoundingClientRect();
+      if (r.right > convListRight) convListRight = r.right;
+
+      const href = el.getAttribute('href') || '';
+      const rawLines = textLinesOf(el).filter((l) => l && l !== '·' && l !== '•');
+      if (!rawLines.length) return;
+
+      const name = rawLines[0];
+      if (DM_NOISE_RE.test(name) && rawLines.length === 1) return;
+
+      const timeLine = rawLines.slice(1).find((l) => DM_TIME_RE.test(l)) || '';
+      const previewLines = rawLines.slice(1).filter((l) => l !== timeLine);
+      const preview = previewLines.join(' ').trim() || '點擊檢視完整私訊內容';
+
+      const id = href
+        ? `dm:${href.replace(/[^A-Za-z0-9_-]+/g, '_')}`
+        : `dm:${idx}:${name.slice(0, 24)}`;
+      if (seenConvIds.has(id)) return;
+      seenConvIds.add(id);
+
+      const avatarImg = el.querySelector('img');
+      const aria = (el.getAttribute('aria-label') || '').toLowerCase();
+      const unread = aria.includes('unread') || aria.includes('未讀') ||
+        Array.from(el.querySelectorAll('span, div')).some((n) => {
+          if (n.childElementCount > 0) return false;
+          const fw = parseInt(getComputedStyle(n).fontWeight || '400', 10);
+          return fw >= 650 && (n.textContent || '').trim() === previewLines[0];
+        });
+      const selected =
+        el.getAttribute('aria-selected') === 'true' ||
+        el.getAttribute('aria-current') === 'page' ||
+        (Boolean(href) && location.pathname.startsWith(href));
+
+      dmConvNodeMap.set(id, el);
+      conversations.push({
+        id,
+        name,
+        email: `${name.replace(/\s+/g, '.').toLowerCase()}@threads.mail`,
+        avatarLetter: (name[0] || 'U').toUpperCase(),
+        avatarColor: hashColor(name),
+        avatarUrl: avatarImg?.src || '',
+        timeLabel: timeLine || '最近',
+        preview: preview.slice(0, 120),
+        unread,
+        selected,
+        href
+      });
+    });
+
+    // 2. Find active conversation panel (right pane) and extract messages
+    const composer = findDmComposer();
+    let activeTitle = conversations.find((c) => c.selected)?.name || '';
+    const messages = [];
+
+    const rightStart = convListRight > 0 ? convListRight - 10 : Math.min(340, window.innerWidth * 0.25);
+    const paneCandidates = Array.from(document.querySelectorAll('[role="grid"], [role="main"], [role="log"], div'))
+      .filter((el) => {
+        if (el.closest('#to-outlook-root') || el.closest('[hidden]')) return false;
+        const r = el.getBoundingClientRect();
+        if (r.width < 280 || r.height < 200 || r.left < rightStart) return false;
+        const oy = getComputedStyle(el).overflowY;
+        return el.getAttribute('role') === 'grid' || el.getAttribute('role') === 'log' ||
+          ((oy === 'auto' || oy === 'scroll') && el.scrollHeight >= el.clientHeight);
+      });
+
+    // Pick the deepest / most specific message scroller (prefer [role="grid"] or one holding text rows)
+    const msgPane =
+      paneCandidates.find((el) => el.getAttribute('role') === 'grid' || el.getAttribute('role') === 'log') ||
+      paneCandidates.sort((a, b) => (b.getBoundingClientRect().width * b.getBoundingClientRect().height) - (a.getBoundingClientRect().width * a.getBoundingClientRect().height))[0] ||
+      null;
+
+    if (!activeTitle) {
+      const heading = Array.from(document.querySelectorAll('h1, h2, h3, [role="heading"], a[href^="/@"]'))
+        .find((el) => {
+          if (el.closest('#to-outlook-root') || !isVisibleInActiveScreen(el)) return false;
+          const r = el.getBoundingClientRect();
+          const t = (el.textContent || '').trim();
+          return r.left >= rightStart && r.top < 140 && t.length > 0 && t.length < 40 && !DM_NOISE_RE.test(t);
+        });
+      if (heading) activeTitle = heading.textContent.trim();
+    }
+
+    if (msgPane) {
+      dmSharedPostNodeMap.clear();
+      const paneRect = msgPane.getBoundingClientRect();
+      const paneMid = (paneRect.left + paneRect.right) / 2;
+      const baseOrigin = /^https?:$/i.test(location.protocol)
+        ? location.origin
+        : 'https://www.threads.com';
+
+      // Detect shared Threads post cards inside DM messages first so their
+      // internal text/images don't get fragmented into separate plain rows.
+      const sharedCardRoots = [];
+      const sharedAnchors = Array.from(msgPane.querySelectorAll('a[href*="/post/"]'))
+        .filter((a) => {
+          if (a.closest('#to-outlook-root')) return false;
+          if (composer && (composer === a || composer.contains(a))) return false;
+          const r = a.getBoundingClientRect();
+          return r.width > 12 && r.height > 12 && r.bottom > paneRect.top - 400;
+        });
+
+      for (const a of sharedAnchors) {
+        const href = a.getAttribute('href') || '';
+        const m = href.match(/\/@([^/?#]+)\/post\/([A-Za-z0-9_-]+)/);
+        if (!m) continue;
+        const author = m[1];
+        const postId = m[2];
+        const fullUrl = new URL(href, baseOrigin).href;
+
+        // Walk up slightly if the anchor wraps only part of the preview card
+        let cardEl = a;
+        let cur = a.parentElement;
+        for (let depth = 0; depth < 3 && cur && cur !== msgPane; depth++, cur = cur.parentElement) {
+          const r = cur.getBoundingClientRect();
+          if (r.width > paneRect.width * 0.85 || r.height > 520) break;
+          if (cur.querySelectorAll('a[href*="/post/"]').length > 1) break;
+          if (composer && cur.contains(composer)) break;
+          if (cur.getAttribute('role') === 'row') break;
+          cardEl = cur;
+        }
+        if (sharedCardRoots.some((sc) => sc.cardEl === cardEl || sc.cardEl.contains(cardEl))) continue;
+
+        const rawLines = textLinesOf(cardEl).filter((l) => {
+          if (!l || l === '·' || l === '•') return false;
+          if (l === author || l === `@${author}`) return false;
+          if (/^(Threads|查看貼文|View post|原文|Verified|已驗證)$/i.test(l)) return false;
+          return true;
+        });
+
+        const cardImgs = Array.from(cardEl.querySelectorAll('img'))
+          .filter((im) => im.src)
+          .map((im) => {
+            const ir = im.getBoundingClientRect();
+            return { src: im.src, alt: im.alt || '', area: (ir.width || im.naturalWidth || 0) * (ir.height || im.naturalHeight || 0), w: ir.width || im.naturalWidth || 0 };
+          })
+          .sort((x, y) => y.area - x.area);
+        const mainThumb = (cardImgs.find((im) => im.w >= 48) || cardImgs[0])?.src || '';
+        const hasVideo = Boolean(cardEl.querySelector('video'));
+
+        dmSharedPostNodeMap.set(postId, a);
+        sharedCardRoots.push({
+          cardEl,
+          anchor: a,
+          sharedPost: {
+            postId,
+            author,
+            url: fullUrl,
+            text: rawLines.join('\n').trim(),
+            thumb: mainThumb,
+            hasVideo
+          }
+        });
+      }
+
+      const insideSharedCard = (el) => sharedCardRoots.some((sc) => sc.cardEl === el || sc.cardEl.contains(el));
+
+      let msgNodes = Array.from(msgPane.querySelectorAll('[role="row"], [role="gridcell"], [dir="auto"]'))
+        .filter((el) => {
+          if (el.closest('#to-outlook-root')) return false;
+          if (composer && (composer === el || composer.contains(el) || el.contains(composer))) return false;
+          if (el.closest('button, [role="textbox"], form')) return false;
+          if (insideSharedCard(el)) return false;
+          const r = el.getBoundingClientRect();
+          return r.width > 12 && r.height > 12 && r.bottom > paneRect.top - 400;
+        });
+
+      // Prefer leaf message blocks (avoid duplicating parent [role="row"] + child [dir="auto"])
+      msgNodes = msgNodes.filter((el) => !msgNodes.some((other) => other !== el && el.contains(other)));
+
+      // Merge plain message nodes and shared post cards in visual top-to-bottom order
+      const combined = [
+        ...msgNodes.map((el) => ({ kind: 'plain', el, top: el.getBoundingClientRect().top })),
+        ...sharedCardRoots.map((sc) => ({ kind: 'shared', el: sc.cardEl, sharedPost: sc.sharedPost, top: sc.cardEl.getBoundingClientRect().top }))
+      ].sort((a, b) => a.top - b.top);
+
+      const seenMsgKeys = new Set();
+      combined.forEach((item, idx) => {
+        const el = item.el;
+        const r = el.getBoundingClientRect();
+        const leftGap = Math.max(0, r.left - paneRect.left);
+        const rightGap = Math.max(0, paneRect.right - r.right);
+
+        if (item.kind === 'shared') {
+          const sp = item.sharedPost;
+          const isSelf = rightGap + 36 < leftGap || r.left > paneMid;
+          const dedupeKey = `shared:${sp.postId}:${Math.round(r.top)}`;
+          if (seenMsgKeys.has(dedupeKey)) return;
+          seenMsgKeys.add(dedupeKey);
+          messages.push({
+            id: `dm-msg-${idx}`,
+            text: '',
+            images: [],
+            sharedPost: sp,
+            isSelf,
+            isDateSep: false,
+            sender: isSelf ? '我' : (activeTitle || '對方')
+          });
+          return;
+        }
+
+        const text = getPlainTextWithoutSvg(el).replace(/\s+\n/g, '\n').trim();
+        const imgs = Array.from(el.querySelectorAll('img'))
+          .filter((im) => {
+            const ir = im.getBoundingClientRect();
+            return im.src && (ir.width >= 48 || ir.height >= 48);
+          })
+          .map((im) => ({ src: im.src, alt: im.alt || '' }));
+
+        if (!text && !imgs.length) return;
+        if (text && DM_NOISE_RE.test(text)) return;
+
+        const isDateSep = Boolean(text && !imgs.length && Math.abs(leftGap - rightGap) < 32 && r.width < paneRect.width * 0.5 && text.length < 30);
+        const isSelf = !isDateSep && (rightGap + 36 < leftGap || r.left > paneMid);
+
+        const dedupeKey = `${Math.round(r.top)}:${text.slice(0, 40)}:${imgs.length}`;
+        if (seenMsgKeys.has(dedupeKey)) return;
+        seenMsgKeys.add(dedupeKey);
+
+        messages.push({
+          id: `dm-msg-${idx}`,
+          text,
+          images: imgs,
+          sharedPost: null,
+          isSelf,
+          isDateSep,
+          sender: isSelf ? '我' : (activeTitle || '對方')
+        });
+      });
+    }
+
+    return {
+      conversations,
+      activeTitle,
+      messages,
+      canReply: Boolean(composer)
+    };
+  }
+
+  function findDmComposer() {
+    const candidates = Array.from(document.querySelectorAll('[contenteditable="true"][role="textbox"], div[contenteditable="true"], textarea'))
+      .filter((el) => !el.closest('#to-outlook-root') && !el.closest('[hidden]'));
+    return candidates.find((el) => {
+      const r = el.getBoundingClientRect();
+      return r.width >= 100 && r.height >= 16;
+    }) || null;
+  }
+
+  function openDmConversation(convId) {
+    const el = dmConvNodeMap.get(convId);
+    if (!el || !document.contains(el)) return false;
+    el.click();
+    return true;
+  }
+
+  function openDmSharedPost(postId, url) {
+    const a = postId ? dmSharedPostNodeMap.get(postId) : null;
+    if (a && document.contains(a)) {
+      a.click();
+      return true;
+    }
+    if (url && isSameOriginThreadsUrl(url)) {
+      location.href = url;
+      return true;
+    }
+    return false;
+  }
+
+  function sendDmMessage(text) {
+    const msg = (text || '').trim();
+    if (!msg) return { ok: false, reason: 'empty' };
+    const composer = findDmComposer();
+    if (!composer) return { ok: false, reason: 'no-composer' };
+
+    composer.focus();
+    if (composer.tagName === 'TEXTAREA') {
+      const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value')?.set;
+      if (setter) setter.call(composer, msg);
+      else composer.value = msg;
+      composer.dispatchEvent(new Event('input', { bubbles: true }));
+    } else {
+      try {
+        const sel = window.getSelection();
+        const range = document.createRange();
+        range.selectNodeContents(composer);
+        sel.removeAllRanges();
+        sel.addRange(range);
+        document.execCommand('insertText', false, msg);
+      } catch (_) {
+        composer.textContent = msg;
+        composer.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: msg }));
+      }
+    }
+
+    setTimeout(() => {
+      const scope = composer.closest('form') || composer.parentElement?.parentElement?.parentElement || document.body;
+      const sendBtn = Array.from(scope.querySelectorAll('button, [role="button"]')).find((b) => {
+        if (b.closest('#to-outlook-root')) return false;
+        const lbl = getSvgActionLabel(b);
+        const txt = (b.innerText || b.textContent || '').trim();
+        return /^(Send|傳送|送出)$/i.test(lbl) || /^(Send|傳送|送出)$/i.test(txt);
+      });
+      if (sendBtn) {
+        sendBtn.click();
+      } else {
+        composer.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true }));
+      }
+    }, 80);
+
+    return { ok: true };
   }
 
   function isOnHomeFeed() {
@@ -1370,7 +1803,14 @@
     navigateToPostDetail,
     navigateBackToFeed,
     navigateToHomeFeed,
+    navigateToDMs,
     isOnHomeFeed,
+    isOnDmPage,
+    scrapeDmPage,
+    getDmDiagnostics,
+    openDmConversation,
+    openDmSharedPost,
+    sendDmMessage,
     triggerFeedScrollLoad,
     triggerNativeCreate,
     getPostDetailIdFromUrl,

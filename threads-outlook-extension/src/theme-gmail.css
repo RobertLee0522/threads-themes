@@ -117,6 +117,61 @@ html.to-theme-gmail .to-gm-mode-btn:hover {
   color: #0b57d0;
 }
 
+/* ---------- DM (封存) Option C light theme overrides ---------- */
+html.to-theme-gmail .to-dm-reading-card .to-reading-subject-bar {
+  padding: 12px 16px 10px;
+}
+
+html.to-theme-gmail .to-dm-reading-card .to-reading-subject {
+  font-size: 16px;
+}
+
+html.to-theme-gmail .to-dm-contact-banner {
+  background: #f6f8fc;
+  padding: 8px 16px;
+}
+
+html.to-theme-gmail .to-dm-contact-pill {
+  background: #fef7e0;
+  color: #b06000;
+  border-color: #fbbc04;
+}
+
+html.to-theme-gmail .to-dm-date-sep span {
+  background: rgba(31, 31, 31, 0.06);
+}
+
+html.to-theme-gmail .to-dm-msg-card.is-other {
+  background: #ffffff;
+  border-color: #e0e0e0;
+  border-left-color: #e37400;
+}
+
+html.to-theme-gmail .to-dm-msg-card.is-other .to-dm-card-sender {
+  color: #b06000;
+}
+
+html.to-theme-gmail .to-dm-msg-card.is-self {
+  background: #e8f0fe;
+  border-color: #c2dbff;
+  border-right-color: #0b57d0;
+}
+
+html.to-theme-gmail .to-dm-msg-card.is-self .to-dm-card-sender {
+  color: #0b57d0;
+}
+
+html.to-theme-gmail .to-dm-shared-card {
+  background: #f8fafd;
+  border-color: #dadce0;
+  border-left-color: #0b57d0;
+}
+
+html.to-theme-gmail .to-dm-shared-badge {
+  background: #e8f0fe;
+  color: #0b57d0;
+}
+
 /* ---------- top bar ---------- */
 html.to-theme-gmail .to-menubar {
   height: 64px;
